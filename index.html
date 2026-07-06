@@ -18,9 +18,15 @@
   .tab.active{background:var(--acc);color:#03231b;border-color:var(--acc)}
   .toolbar{display:flex;gap:10px;align-items:center;padding:12px 20px;flex-wrap:wrap}
   button.act{padding:8px 14px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--txt);font-weight:700;cursor:pointer}
-  input.search{padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--txt);min-width:220px}
+  input.search{padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--txt);min-width:200px}
+  .field{display:flex;flex-direction:column;font-size:11px;color:var(--mut);gap:3px}
+  .field input,.field select{padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--txt)}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{padding:5px 10px;border:1px solid var(--line);border-radius:20px;background:var(--panel);color:var(--txt);font-size:12px;font-weight:700;cursor:pointer}
+  .chip.on{background:var(--acc);color:#03231b;border-color:var(--acc)}
   main{padding:0 20px 40px}
   .status{color:var(--mut);font-size:12px;margin-left:auto}
+  .cover{color:var(--acc);font-size:12px;font-weight:700}
   .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:8px 0 18px}
   .kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
   .kpi .v{font-size:24px;font-weight:900}
@@ -34,7 +40,8 @@
   table{border-collapse:collapse;width:100%;min-width:720px;font-size:13px}
   th,td{padding:8px 10px;text-align:right;border-bottom:1px solid rgba(130,231,222,.09);white-space:nowrap}
   th:first-child,td:first-child,th.l,td.l{text-align:left}
-  thead th{position:sticky;top:0;background:var(--panel2);cursor:pointer;color:var(--mut);font-weight:800}
+  thead th{position:sticky;top:0;background:var(--panel2);cursor:pointer;color:var(--mut);font-weight:800;user-select:none}
+  thead th.sorted{color:var(--acc)}
   tbody tr:hover{background:rgba(34,243,189,.05)}
   .fr{color:var(--bad);font-weight:700}
   .pill{padding:1px 7px;border-radius:20px;font-size:11px;font-weight:800}
@@ -55,7 +62,15 @@
 </header>
 <div class="toolbar">
   <button class="act" id="refresh">↻ Atualizar dados</button>
+  <label class="field">Período de<input type="date" id="from"></label>
+  <label class="field">até<input type="date" id="to"></label>
+  <div class="chips" id="presets">
+    <span class="chip" data-preset="7">7 dias</span>
+    <span class="chip" data-preset="30">30 dias</span>
+    <span class="chip" data-preset="all">Tudo</span>
+  </div>
   <input class="search" id="search" placeholder="Buscar funcionário / cidade…">
+  <span class="cover" id="coverage"></span>
   <span class="status" id="status">Carregando…</span>
 </div>
 <main id="main"></main>
@@ -68,27 +83,34 @@ const DOCS = {
 const cache = {};
 let current = "MEI";
 let filter = "";
+let sortCity = { key: "totalOk", dir: -1 };
+let sortEmp = { key: "totalOk", dir: -1 };
 
 const $ = (s) => document.querySelector(s);
 const fmt = (n) => (Math.round(n) || 0).toLocaleString("pt-BR");
 const pct = (n) => (n * 100).toFixed(1) + "%";
 const num = (v) => { const x = parseFloat(String(v).replace(",", ".")); return Number.isFinite(x) ? x : 0; };
 const clean = (v) => String(v == null ? "" : v).trim();
+const pad = (n) => String(n).padStart(2, "0");
+const iso = (d) => d ? `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}` : "";
+const brDate = (d) => d ? `${pad(d.getDate())}/${pad(d.getMonth()+1)}/${d.getFullYear()}` : "—";
 
+function parseDate(v){
+  if (v instanceof Date && !isNaN(v)) return new Date(v.getFullYear(), v.getMonth(), v.getDate());
+  if (typeof v === "number" && v > 20000 && v < 80000){ const d = new Date(Math.round((v-25569)*86400000)); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); }
+  const m = String(v).match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return new Date(+m[1], +m[2]-1, +m[3]);
+  const m2 = String(v).match(/(\d{2})[\/.](\d{2})[\/.](\d{4})/);
+  if (m2) return new Date(+m2[3], +m2[2]-1, +m2[1]);
+  return null;
+}
 function findCol(headers, names){
   const H = headers.map((h) => clean(h).toLowerCase());
-  for (const nm of names){
-    const t = nm.toLowerCase();
-    let i = H.indexOf(t);
-    if (i >= 0) return i;
-    i = H.findIndex((h) => h.includes(t));
-    if (i >= 0) return i;
-  }
+  for (const nm of names){ const t = nm.toLowerCase(); let i = H.indexOf(t); if (i>=0) return i; i = H.findIndex((h)=>h.includes(t)); if (i>=0) return i; }
   return -1;
 }
 function sheetRows(wb, name){
-  const ws = wb.Sheets[name];
-  if (!ws) return { headers: [], rows: [] };
+  const ws = wb.Sheets[name]; if (!ws) return { headers: [], rows: [] };
   const arr = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
   return { headers: arr[0] || [], rows: arr.slice(1) };
 }
@@ -97,58 +119,67 @@ async function loadDoc(key){
   const url = `https://docs.google.com/spreadsheets/d/${DOCS[key]}/export?format=xlsx&_=${Date.now()}`;
   const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) throw new Error(`HTTP ${res.status} ao baixar planilha ${key}`);
-  const buf = await res.arrayBuffer();
-  const wb = XLSX.read(new Uint8Array(buf), { type: "array" });
-  return aggregate(wb);
+  const wb = XLSX.read(new Uint8Array(await res.arrayBuffer()), { type: "array", cellDates: true });
+  return parseRecords(wb);
 }
 
-function aggregate(wb){
-  const byCity = new Map();
-  const byEmp = new Map();
-  const ensureCity = (c) => { c = c || "—"; if(!byCity.has(c)) byCity.set(c,{cidade:c,batOk:0,movOk:0,batFr:0,movFr:0}); return byCity.get(c); };
-  const ensureEmp = (nome,cargo,cidade) => { const k=nome||"—"; if(!byEmp.has(k)) byEmp.set(k,{nome:k,cargo:cargo||"",cidade:cidade||"",batOk:0,movOk:0,batFr:0,movFr:0}); const e=byEmp.get(k); if(cargo&&!e.cargo)e.cargo=cargo; if(cidade&&!e.cidade)e.cidade=cidade; return e; };
+// Flat records so we can filter by period and re-aggregate.
+function parseRecords(wb){
+  const recs = [];
+  const push = (kind, fraud, nome, cargo, cidade, qty, date) => { if(!nome) return; recs.push({ kind, fraud, nome, cargo:cargo||"", cidade:cidade||"—", qty, date }); };
 
-  // Baterias válidas
   let s = sheetRows(wb, "chargers_export");
-  let cNome=findCol(s.headers,["nome completo"]), cCid=findCol(s.headers,["cidade"]),
-      cQt=findCol(s.headers,["quantidade de substitui"]), cCargo=findCol(s.headers,["cargo"]);
-  for (const r of s.rows){ const nome=clean(r[cNome]); if(!nome) continue; const cid=clean(r[cCid]); const q=num(r[cQt]);
-    ensureCity(cid).batOk+=q; ensureEmp(nome,clean(r[cCargo]),cid).batOk+=q; }
+  let cN=findCol(s.headers,["nome completo"]), cC=findCol(s.headers,["cidade"]), cQ=findCol(s.headers,["quantidade de substitui"]), cG=findCol(s.headers,["cargo"]), cD=findCol(s.headers,["horário real de início","início","data"]);
+  for (const r of s.rows) push("bat", false, clean(r[cN]), clean(r[cG]), clean(r[cC]), num(r[cQ]), parseDate(r[cD]));
 
-  // Movimentos válidos
   s = sheetRows(wb, "mov_export");
-  cNome=findCol(s.headers,["nome completo"]); cCid=findCol(s.headers,["cidade"]);
-  let cQm=findCol(s.headers,["quantidade de desloc"]); cCargo=findCol(s.headers,["cargo"]);
-  for (const r of s.rows){ const nome=clean(r[cNome]); if(!nome) continue; const cid=clean(r[cCid]); const q=num(r[cQm]);
-    ensureCity(cid).movOk+=q; ensureEmp(nome,clean(r[cCargo]),cid).movOk+=q; }
+  cN=findCol(s.headers,["nome completo"]); cC=findCol(s.headers,["cidade"]); cQ=findCol(s.headers,["quantidade de desloc"]); cG=findCol(s.headers,["cargo"]); cD=findCol(s.headers,["horário real de início","início","data"]);
+  for (const r of s.rows) push("mov", false, clean(r[cN]), clean(r[cG]), clean(r[cC]), num(r[cQ]), parseDate(r[cD]));
 
-  // Fraude baterias
   s = sheetRows(wb, "fraud_chargers");
-  cNome=findCol(s.headers,["nome completo"]); cCid=findCol(s.headers,["cidade"]); cQt=findCol(s.headers,["quantidade de substitui"]);
-  for (const r of s.rows){ const nome=clean(r[cNome]); if(!nome) continue; const cid=clean(r[cCid]); const q=cQt>=0?num(r[cQt]):1;
-    ensureCity(cid).batFr+=q||1; ensureEmp(nome,"",cid).batFr+=q||1; }
+  cN=findCol(s.headers,["nome completo"]); cC=findCol(s.headers,["cidade"]); cQ=findCol(s.headers,["quantidade de substitui"]); cD=findCol(s.headers,["horário real de início","início","data"]);
+  for (const r of s.rows){ const q=cQ>=0?num(r[cQ]):1; push("bat", true, clean(r[cN]), "", clean(r[cC]), q||1, parseDate(r[cD])); }
 
-  // Fraude movimentos (1 linha = 1 fraude)
   s = sheetRows(wb, "fraud_mov");
-  cNome=findCol(s.headers,["nome completo"]); cCid=findCol(s.headers,["cidade"]); cCargo=findCol(s.headers,["cargo"]);
-  for (const r of s.rows){ const nome=clean(r[cNome]); if(!nome) continue; const cid=clean(r[cCid]);
-    ensureCity(cid).movFr+=1; ensureEmp(nome,clean(r[cCargo]),cid).movFr+=1; }
+  cN=findCol(s.headers,["nome completo"]); cC=findCol(s.headers,["cidade"]); cG=findCol(s.headers,["cargo"]); cD=findCol(s.headers,["data do deslocamento","horário real de início","início","data"]);
+  for (const r of s.rows) push("mov", true, clean(r[cN]), clean(r[cG]), clean(r[cC]), 1, parseDate(r[cD]));
 
+  const dates = recs.map(r=>r.date).filter(Boolean).sort((a,b)=>a-b);
+  return { recs, minDate: dates[0]||null, maxDate: dates[dates.length-1]||null };
+}
+
+function aggregate(recs, from, to){
+  const byCity = new Map(), byEmp = new Map();
+  const ec = (c)=>{ if(!byCity.has(c)) byCity.set(c,{cidade:c,batOk:0,movOk:0,batFr:0,movFr:0}); return byCity.get(c); };
+  const ee = (n,cg,c)=>{ if(!byEmp.has(n)) byEmp.set(n,{nome:n,cargo:cg||"",cidade:c||"",batOk:0,movOk:0,batFr:0,movFr:0}); const e=byEmp.get(n); if(cg&&!e.cargo)e.cargo=cg; if(c&&e.cidade==="")e.cidade=c; return e; };
+  for (const r of recs){
+    if (from && r.date && r.date < from) continue;
+    if (to && r.date && r.date > to) continue;
+    const key = r.fraud ? (r.kind==="bat"?"batFr":"movFr") : (r.kind==="bat"?"batOk":"movOk");
+    ec(r.cidade)[key] += r.qty;
+    ee(r.nome, r.cargo, r.cidade)[key] += r.qty;
+  }
   const cities=[...byCity.values()], emps=[...byEmp.values()];
   const tot = cities.reduce((a,c)=>({batOk:a.batOk+c.batOk,movOk:a.movOk+c.movOk,batFr:a.batFr+c.batFr,movFr:a.movFr+c.movFr}),{batOk:0,movOk:0,batFr:0,movFr:0});
   return { cities, emps, tot };
 }
 
-const totalOk = (x)=>x.batOk+x.movOk;
-const totalFr = (x)=>x.batFr+x.movFr;
-const fraudPct = (x)=>{ const f=totalFr(x), o=totalOk(x); return (f+o)>0 ? f/(f+o) : 0; };
-const pillClass = (p)=> p>=0.15?"hi":p>=0.05?"mid":"lo";
+const totalOk=(x)=>x.batOk+x.movOk, totalFr=(x)=>x.batFr+x.movFr;
+const fraudPct=(x)=>{ const f=totalFr(x),o=totalOk(x); return (f+o)>0?f/(f+o):0; };
+const pillClass=(p)=> p>=0.15?"hi":p>=0.05?"mid":"lo";
+const metric = { cidade:(x)=>x.cidade, nome:(x)=>x.nome, cargo:(x)=>x.cargo, batOk:(x)=>x.batOk, movOk:(x)=>x.movOk, totalOk, batFr:(x)=>x.batFr, movFr:(x)=>x.movFr, totalFr, fraudPct };
 
-function render(data){
-  const t=data.tot;
-  const fp=fraudPct(t);
-  const okAll=totalOk(t), frAll=totalFr(t), all=okAll+frAll;
-  const okW = all? (okAll/all*100):0;
+function sortRows(rows, st){
+  const f = metric[st.key] || totalOk;
+  return rows.slice().sort((a,b)=>{ const va=f(a),vb=f(b); if(typeof va==="string") return st.dir*va.localeCompare(vb); return st.dir*(va-vb); });
+}
+
+function render(){
+  const doc = cache[current];
+  const from = $("#from").value ? new Date($("#from").value) : null;
+  const to = $("#to").value ? new Date($("#to").value) : null;
+  const data = aggregate(doc.recs, from, to);
+  const t=data.tot, fp=fraudPct(t), okAll=totalOk(t), frAll=totalFr(t), all=okAll+frAll, okW=all?okAll/all*100:0;
   const kpi = `
     <div class="kpis">
       <div class="kpi acc"><div class="v">${fmt(okAll)}</div><div class="l">Ações válidas (BAT+MOV)</div></div>
@@ -158,52 +189,63 @@ function render(data){
       <div class="kpi bad"><div class="v">${pct(fp)}</div><div class="l">% Fraude do total</div></div>
     </div>
     <h2>Fraude × Válido</h2>
-    <div class="bar" title="Válido ${pct(okW/100)} · Fraude ${pct(1-okW/100)}">
-      <div class="ok" style="width:${okW}%"></div><div class="fr" style="width:${100-okW}%"></div>
-    </div>
-    <div class="legend">🟩 Válido ${fmt(okAll)} (${pct(all?okAll/all:0)}) &nbsp;·&nbsp; 🟥 Fraude ${fmt(frAll)} (${pct(all?frAll/all:0)})</div>
-  `;
+    <div class="bar"><div class="ok" style="width:${okW}%"></div><div class="fr" style="width:${100-okW}%"></div></div>
+    <div class="legend">🟩 Válido ${fmt(okAll)} (${pct(all?okAll/all:0)}) &nbsp;·&nbsp; 🟥 Fraude ${fmt(frAll)} (${pct(all?frAll/all:0)})</div>`;
 
   const f=(filter||"").toLowerCase();
-  const cityRows = data.cities.filter(c=>!f||c.cidade.toLowerCase().includes(f)).sort((a,b)=>totalOk(b)-totalOk(a));
-  const cityTable = tableHTML("Por cidade",
-    ["Cidade","Baterias","Movimentos","Total válido","Fraude BAT","Fraude MOV","Fraude total","% Fraude"],
-    cityRows.map(c=>[c.cidade, fmt(c.batOk), fmt(c.movOk), fmt(totalOk(c)),
-      `<span class="fr">${fmt(c.batFr)}</span>`,`<span class="fr">${fmt(c.movFr)}</span>`,`<span class="fr">${fmt(totalFr(c))}</span>`,
-      pctPill(fraudPct(c))]));
+  const cityCols=[["Cidade","cidade","l"],["Baterias","batOk"],["Movimentos","movOk"],["Total válido","totalOk"],["Fraude BAT","batFr"],["Fraude MOV","movFr"],["Fraude total","totalFr"],["% Fraude","fraudPct"]];
+  const cityRows=sortRows(data.cities.filter(c=>!f||c.cidade.toLowerCase().includes(f)), sortCity);
+  const cityTable=tableHTML("city","Por cidade",cityCols,sortCity,cityRows.map(c=>[c.cidade,fmt(c.batOk),fmt(c.movOk),fmt(totalOk(c)),`<span class="fr">${fmt(c.batFr)}</span>`,`<span class="fr">${fmt(c.movFr)}</span>`,`<span class="fr">${fmt(totalFr(c))}</span>`,pctPill(fraudPct(c))]));
 
-  const empRows = data.emps.filter(e=>!f||e.nome.toLowerCase().includes(f)||e.cidade.toLowerCase().includes(f)).sort((a,b)=>totalOk(b)-totalOk(a));
-  const empTable = tableHTML(`Por funcionário (${empRows.length})`,
-    ["Funcionário","Cargo","Cidade","Baterias","Movimentos","Total válido","Fraude BAT","Fraude MOV","% Fraude"],
-    empRows.map(e=>[e.nome, e.cargo, e.cidade, fmt(e.batOk), fmt(e.movOk), fmt(totalOk(e)),
-      `<span class="fr">${fmt(e.batFr)}</span>`,`<span class="fr">${fmt(e.movFr)}</span>`, pctPill(fraudPct(e))]), 3);
+  const empCols=[["Funcionário","nome","l"],["Cargo","cargo","l"],["Cidade","cidade","l"],["Baterias","batOk"],["Movimentos","movOk"],["Total válido","totalOk"],["Fraude BAT","batFr"],["Fraude MOV","movFr"],["% Fraude","fraudPct"]];
+  const empRows=sortRows(data.emps.filter(e=>!f||e.nome.toLowerCase().includes(f)||e.cidade.toLowerCase().includes(f)), sortEmp);
+  const empTable=tableHTML("emp",`Por funcionário (${empRows.length})`,empCols,sortEmp,empRows.map(e=>[e.nome,e.cargo,e.cidade,fmt(e.batOk),fmt(e.movOk),fmt(totalOk(e)),`<span class="fr">${fmt(e.batFr)}</span>`,`<span class="fr">${fmt(e.movFr)}</span>`,pctPill(fraudPct(e))]),3);
 
   $("#main").innerHTML = kpi + cityTable + empTable;
+  bindSort();
 }
 function pctPill(p){ return `<span class="pill ${pillClass(p)}">${pct(p)}</span>`; }
-function tableHTML(title, cols, rows, leftCount=1){
-  const th = cols.map((c,i)=>`<th class="${i<leftCount?'l':''}">${c}</th>`).join("");
-  const body = rows.map(r=>`<tr>${r.map((c,i)=>`<td class="${i<leftCount?'l':''}">${c}</td>`).join("")}</tr>`).join("");
+function tableHTML(id,title,cols,st,rows,leftCount=1){
+  const th=cols.map((c,i)=>{ const label=c[0], key=c[1]; const cls=(i<leftCount||c[2]==="l")?"l":""; const arrow=st.key===key?(st.dir<0?" ▼":" ▲"):""; return `<th class="${cls}${st.key===key?" sorted":""}" data-t="${id}" data-k="${key}">${label}${arrow}</th>`; }).join("");
+  const body=rows.map(r=>`<tr>${r.map((cell,i)=>`<td class="${(i<leftCount||cols[i][2]==="l")?'l':''}">${cell}</td>`).join("")}</tr>`).join("");
   return `<h2>${title}</h2><div class="wrap"><table><thead><tr>${th}</tr></thead><tbody>${body||`<tr><td>—</td></tr>`}</tbody></table></div>`;
+}
+function bindSort(){
+  document.querySelectorAll("thead th[data-k]").forEach(th=>th.addEventListener("click",()=>{
+    const t=th.dataset.t, k=th.dataset.k, st=t==="city"?sortCity:sortEmp;
+    if(st.key===k) st.dir*=-1; else { st.key=k; st.dir=-1; }
+    render();
+  }));
 }
 
 async function show(key, force){
   current=key;
   document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.doc===key));
   if (force || !cache[key]){
-    $("#status").textContent = `Baixando planilha ${key}…`;
-    $("#main").innerHTML = "";
-    try { cache[key] = await loadDoc(key); }
-    catch(e){ $("#main").innerHTML = `<div class="err">Erro ao carregar ${key}: ${e.message}<br>Verifique se a planilha está compartilhada (link) e tente Atualizar.</div>`; $("#status").textContent="Erro"; return; }
+    $("#status").textContent=`Baixando planilha ${key}…`; $("#main").innerHTML="";
+    try { cache[key]=await loadDoc(key); }
+    catch(e){ $("#main").innerHTML=`<div class="err">Erro ao carregar ${key}: ${e.message}<br>Verifique o compartilhamento da planilha e tente Atualizar.</div>`; $("#status").textContent="Erro"; return; }
   }
-  render(cache[key]);
   const d=cache[key];
-  $("#status").textContent = `${key}: ${d.emps.length} funcionários · ${d.cities.length} cidades · atualizado ${new Date().toLocaleTimeString("pt-BR")}`;
+  $("#from").value = iso(d.minDate); $("#to").value = iso(d.maxDate);
+  $("#coverage").textContent = d.minDate ? `Dados: ${brDate(d.minDate)} – ${brDate(d.maxDate)}` : "";
+  render();
+  $("#status").textContent=`${key}: atualizado ${new Date().toLocaleTimeString("pt-BR")}`;
+}
+
+function applyPreset(p){
+  const d=cache[current]; if(!d||!d.maxDate) return;
+  if(p==="all"){ $("#from").value=iso(d.minDate); $("#to").value=iso(d.maxDate); }
+  else { const to=d.maxDate; const from=new Date(to); from.setDate(from.getDate()-(+p-1)); $("#from").value=iso(from<d.minDate?d.minDate:from); $("#to").value=iso(to); }
+  render();
 }
 
 document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>show(b.dataset.doc)));
 $("#refresh").addEventListener("click",()=>show(current,true));
-$("#search").addEventListener("input",(e)=>{ filter=e.target.value; if(cache[current]) render(cache[current]); });
+$("#search").addEventListener("input",(e)=>{ filter=e.target.value; if(cache[current]) render(); });
+$("#from").addEventListener("change",()=>{ if(cache[current]) render(); });
+$("#to").addEventListener("change",()=>{ if(cache[current]) render(); });
+document.querySelectorAll("#presets .chip").forEach(c=>c.addEventListener("click",()=>applyPreset(c.dataset.preset)));
 show("MEI");
 </script>
 </body>
