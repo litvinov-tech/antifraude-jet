@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Antifraude JET</title>
+<link rel="icon" href="data:,">
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+  :root{ --bg:#06121a; --panel:#0c1e29; --panel2:#0a1a24; --line:rgba(130,231,222,.18); --txt:#eaffff; --mut:#8fb3b8; --acc:#22f3bd; --bad:#ff6b6b; --warn:#ffb454; }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:14px}
+  header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  h1{font-size:18px;margin:0;font-weight:800;letter-spacing:.02em}
+  .sub{color:var(--mut);font-size:12px}
+  .tabs{display:flex;gap:8px;margin-left:auto}
+  .tab{padding:8px 18px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--txt);font-weight:800;cursor:pointer}
+  .tab.active{background:var(--acc);color:#03231b;border-color:var(--acc)}
+  .toolbar{display:flex;gap:10px;align-items:center;padding:12px 20px;flex-wrap:wrap}
+  button.act{padding:8px 14px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--txt);font-weight:700;cursor:pointer}
+  input.search{padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--txt);min-width:220px}
+  main{padding:0 20px 40px}
+  .status{color:var(--mut);font-size:12px;margin-left:auto}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:8px 0 18px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .kpi .v{font-size:24px;font-weight:900}
+  .kpi .l{color:var(--mut);font-size:12px;margin-top:4px}
+  .kpi.bad .v{color:var(--bad)} .kpi.acc .v{color:var(--acc)}
+  h2{font-size:15px;margin:22px 0 8px;font-weight:800}
+  .bar{height:22px;border-radius:6px;overflow:hidden;display:flex;background:#0a2a24;border:1px solid var(--line);max-width:520px}
+  .bar .ok{background:var(--acc)} .bar .fr{background:var(--bad)}
+  .legend{font-size:12px;color:var(--mut);margin-top:6px}
+  .wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+  table{border-collapse:collapse;width:100%;min-width:720px;font-size:13px}
+  th,td{padding:8px 10px;text-align:right;border-bottom:1px solid rgba(130,231,222,.09);white-space:nowrap}
+  th:first-child,td:first-child,th.l,td.l{text-align:left}
+  thead th{position:sticky;top:0;background:var(--panel2);cursor:pointer;color:var(--mut);font-weight:800}
+  tbody tr:hover{background:rgba(34,243,189,.05)}
+  .fr{color:var(--bad);font-weight:700}
+  .pill{padding:1px 7px;border-radius:20px;font-size:11px;font-weight:800}
+  .pill.hi{background:rgba(255,107,107,.15);color:var(--bad)} .pill.mid{background:rgba(255,180,84,.15);color:var(--warn)} .pill.lo{background:rgba(34,243,189,.13);color:var(--acc)}
+  .err{color:var(--bad);padding:14px}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Antifraude JET</h1>
+    <div class="sub">Baterias (AKB), Movimentos, Totais por cidade e funcionário, e fraude — dados ao vivo das planilhas.</div>
+  </div>
+  <div class="tabs">
+    <button class="tab active" data-doc="MEI">MEI</button>
+    <button class="tab" data-doc="CLT">CLT</button>
+  </div>
+</header>
+<div class="toolbar">
+  <button class="act" id="refresh">↻ Atualizar dados</button>
+  <input class="search" id="search" placeholder="Buscar funcionário / cidade…">
+  <span class="status" id="status">Carregando…</span>
+</div>
+<main id="main"></main>
+
+<script>
+const DOCS = {
+  MEI: "1BMwn5kkDwrMjlxYkHYbtm4h4f9Yy5Il5wMhU-_-NSso",
+  CLT: "1aA2pQcX7Vw8VUOVDk0E07NnyP10WhvLsIIg97aWa3W4",
+};
+const cache = {};
+let current = "MEI";
+let filter = "";
+
+const $ = (s) => document.querySelector(s);
+const fmt = (n) => (Math.round(n) || 0).toLocaleString("pt-BR");
+const pct = (n) => (n * 100).toFixed(1) + "%";
+const num = (v) => { const x = parseFloat(String(v).replace(",", ".")); return Number.isFinite(x) ? x : 0; };
+const clean = (v) => String(v == null ? "" : v).trim();
+
+function findCol(headers, names){
+  const H = headers.map((h) => clean(h).toLowerCase());
+  for (const nm of names){
+    const t = nm.toLowerCase();
+    let i = H.indexOf(t);
+    if (i >= 0) return i;
+    i = H.findIndex((h) => h.includes(t));
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+function sheetRows(wb, name){
+  const ws = wb.Sheets[name];
+  if (!ws) return { headers: [], rows: [] };
+  const arr = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+  return { headers: arr[0] || [], rows: arr.slice(1) };
+}
+
+async function loadDoc(key){
+  const url = `https://docs.google.com/spreadsheets/d/${DOCS[key]}/export?format=xlsx&_=${Date.now()}`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error(`HTTP ${res.status} ao baixar planilha ${key}`);
+  const buf = await res.arrayBuffer();
+  const wb = XLSX.read(new Uint8Array(buf), { type: "array" });
+  return aggregate(wb);
+}
+
+function aggregate(wb){
+  const byCity = new Map();
+  const byEmp = new Map();
+  const ensureCity = (c) => { c = c || "—"; if(!byCity.has(c)) byCity.set(c,{cidade:c,batOk:0,movOk:0,batFr:0,movFr:0}); return byCity.get(c); };
+  const ensureEmp = (nome,cargo,cidade) => { const k=nome||"—"; if(!byEmp.has(k)) byEmp.set(k,{nome:k,cargo:cargo||"",cidade:cidade||"",batOk:0,movOk:0,batFr:0,movFr:0}); const e=byEmp.get(k); if(cargo&&!e.cargo)e.cargo=cargo; if(cidade&&!e.cidade)e.cidade=cidade; return e; };
+
+  // Baterias válidas
+  let s = sheetRows(wb, "chargers_export");
+  let cNome=findCol(s.headers,["nome completo"]), cCid=findCol(s.headers,["cidade"]),
+      cQt=findCol(s.headers,["quantidade de substitui"]), cCargo=findCol(s.headers,["cargo"]);
+  for (const r of s.rows){ const nome=clean(r[cNome]); if(!nome) continue; const cid=clean(r[cCid]); const q=num(r[cQt]);
+    ensureCity(cid).batOk+=q; ensureEmp(nome,clean(r[cCargo]),cid).batOk+=q; }
+
+  // Movimentos válidos
+  s = sheetRows(wb, "mov_export");
+  cNome=findCol(s.headers,["nome completo"]); cCid=findCol(s.headers,["cidade"]);
+  let cQm=findCol(s.headers,["quantidade de desloc"]); cCargo=findCol(s.headers,["cargo"]);
+  for (const r of s.rows){ const nome=clean(r[cNome]); if(!nome) continue; const cid=clean(r[cCid]); const q=num(r[cQm]);
+    ensureCity(cid).movOk+=q; ensureEmp(nome,clean(r[cCargo]),cid).movOk+=q; }
+
+  // Fraude baterias
+  s = sheetRows(wb, "fraud_chargers");
+  cNome=findCol(s.headers,["nome completo"]); cCid=findCol(s.headers,["cidade"]); cQt=findCol(s.headers,["quantidade de substitui"]);
+  for (const r of s.rows){ const nome=clean(r[cNome]); if(!nome) continue; const cid=clean(r[cCid]); const q=cQt>=0?num(r[cQt]):1;
+    ensureCity(cid).batFr+=q||1; ensureEmp(nome,"",cid).batFr+=q||1; }
+
+  // Fraude movimentos (1 linha = 1 fraude)
+  s = sheetRows(wb, "fraud_mov");
+  cNome=findCol(s.headers,["nome completo"]); cCid=findCol(s.headers,["cidade"]); cCargo=findCol(s.headers,["cargo"]);
+  for (const r of s.rows){ const nome=clean(r[cNome]); if(!nome) continue; const cid=clean(r[cCid]);
+    ensureCity(cid).movFr+=1; ensureEmp(nome,clean(r[cCargo]),cid).movFr+=1; }
+
+  const cities=[...byCity.values()], emps=[...byEmp.values()];
+  const tot = cities.reduce((a,c)=>({batOk:a.batOk+c.batOk,movOk:a.movOk+c.movOk,batFr:a.batFr+c.batFr,movFr:a.movFr+c.movFr}),{batOk:0,movOk:0,batFr:0,movFr:0});
+  return { cities, emps, tot };
+}
+
+const totalOk = (x)=>x.batOk+x.movOk;
+const totalFr = (x)=>x.batFr+x.movFr;
+const fraudPct = (x)=>{ const f=totalFr(x), o=totalOk(x); return (f+o)>0 ? f/(f+o) : 0; };
+const pillClass = (p)=> p>=0.15?"hi":p>=0.05?"mid":"lo";
+
+function render(data){
+  const t=data.tot;
+  const fp=fraudPct(t);
+  const okAll=totalOk(t), frAll=totalFr(t), all=okAll+frAll;
+  const okW = all? (okAll/all*100):0;
+  const kpi = `
+    <div class="kpis">
+      <div class="kpi acc"><div class="v">${fmt(okAll)}</div><div class="l">Ações válidas (BAT+MOV)</div></div>
+      <div class="kpi"><div class="v">${fmt(t.batOk)}</div><div class="l">🔋 Baterias válidas</div></div>
+      <div class="kpi"><div class="v">${fmt(t.movOk)}</div><div class="l">🛴 Movimentos válidos</div></div>
+      <div class="kpi bad"><div class="v">${fmt(frAll)}</div><div class="l">⚠️ Fraudes (BAT ${fmt(t.batFr)} / MOV ${fmt(t.movFr)})</div></div>
+      <div class="kpi bad"><div class="v">${pct(fp)}</div><div class="l">% Fraude do total</div></div>
+    </div>
+    <h2>Fraude × Válido</h2>
+    <div class="bar" title="Válido ${pct(okW/100)} · Fraude ${pct(1-okW/100)}">
+      <div class="ok" style="width:${okW}%"></div><div class="fr" style="width:${100-okW}%"></div>
+    </div>
+    <div class="legend">🟩 Válido ${fmt(okAll)} (${pct(all?okAll/all:0)}) &nbsp;·&nbsp; 🟥 Fraude ${fmt(frAll)} (${pct(all?frAll/all:0)})</div>
+  `;
+
+  const f=(filter||"").toLowerCase();
+  const cityRows = data.cities.filter(c=>!f||c.cidade.toLowerCase().includes(f)).sort((a,b)=>totalOk(b)-totalOk(a));
+  const cityTable = tableHTML("Por cidade",
+    ["Cidade","Baterias","Movimentos","Total válido","Fraude BAT","Fraude MOV","Fraude total","% Fraude"],
+    cityRows.map(c=>[c.cidade, fmt(c.batOk), fmt(c.movOk), fmt(totalOk(c)),
+      `<span class="fr">${fmt(c.batFr)}</span>`,`<span class="fr">${fmt(c.movFr)}</span>`,`<span class="fr">${fmt(totalFr(c))}</span>`,
+      pctPill(fraudPct(c))]));
+
+  const empRows = data.emps.filter(e=>!f||e.nome.toLowerCase().includes(f)||e.cidade.toLowerCase().includes(f)).sort((a,b)=>totalOk(b)-totalOk(a));
+  const empTable = tableHTML(`Por funcionário (${empRows.length})`,
+    ["Funcionário","Cargo","Cidade","Baterias","Movimentos","Total válido","Fraude BAT","Fraude MOV","% Fraude"],
+    empRows.map(e=>[e.nome, e.cargo, e.cidade, fmt(e.batOk), fmt(e.movOk), fmt(totalOk(e)),
+      `<span class="fr">${fmt(e.batFr)}</span>`,`<span class="fr">${fmt(e.movFr)}</span>`, pctPill(fraudPct(e))]), 3);
+
+  $("#main").innerHTML = kpi + cityTable + empTable;
+}
+function pctPill(p){ return `<span class="pill ${pillClass(p)}">${pct(p)}</span>`; }
+function tableHTML(title, cols, rows, leftCount=1){
+  const th = cols.map((c,i)=>`<th class="${i<leftCount?'l':''}">${c}</th>`).join("");
+  const body = rows.map(r=>`<tr>${r.map((c,i)=>`<td class="${i<leftCount?'l':''}">${c}</td>`).join("")}</tr>`).join("");
+  return `<h2>${title}</h2><div class="wrap"><table><thead><tr>${th}</tr></thead><tbody>${body||`<tr><td>—</td></tr>`}</tbody></table></div>`;
+}
+
+async function show(key, force){
+  current=key;
+  document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.doc===key));
+  if (force || !cache[key]){
+    $("#status").textContent = `Baixando planilha ${key}…`;
+    $("#main").innerHTML = "";
+    try { cache[key] = await loadDoc(key); }
+    catch(e){ $("#main").innerHTML = `<div class="err">Erro ao carregar ${key}: ${e.message}<br>Verifique se a planilha está compartilhada (link) e tente Atualizar.</div>`; $("#status").textContent="Erro"; return; }
+  }
+  render(cache[key]);
+  const d=cache[key];
+  $("#status").textContent = `${key}: ${d.emps.length} funcionários · ${d.cities.length} cidades · atualizado ${new Date().toLocaleTimeString("pt-BR")}`;
+}
+
+document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>show(b.dataset.doc)));
+$("#refresh").addEventListener("click",()=>show(current,true));
+$("#search").addEventListener("input",(e)=>{ filter=e.target.value; if(cache[current]) render(cache[current]); });
+show("MEI");
+</script>
+</body>
+</html>
